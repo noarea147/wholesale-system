@@ -1,0 +1,37 @@
+{
+  "name": "@commerce/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --port 3100",
+    "build": "next build",
+    "start": "next start --port 3100",
+    "typecheck": "node scripts/check-messages.mjs && next typegen && tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@commerce/sdk": "file:../sdk",
+    "@sentry/browser": "10.76.2",
+    "@sentry/node": "10.76.2",
+    "@tanstack/react-query": "^5.104.5",
+    "leaflet": "^1.9.4",
+    "next": "^16.4.2",
+    "next-intl": "^4.14.9",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "socket.io-client": "^4.8.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.1",
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/leaflet": "^1.9.22",
+    "@types/node": "^20.19.43",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "pg": "^8.23.1",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^5.9.3"
+  }
+}

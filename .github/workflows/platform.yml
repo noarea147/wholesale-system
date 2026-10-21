@@ -1,0 +1,154 @@
+name: Platform
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: api-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: api
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: commerce_test
+          TZ: Africa/Tunis # a non-UTC session time zone keeps the UTC handling honest
+          PGTZ: Africa/Tunis
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 20
+      mongo:
+        image: mongo:7 # legacy-migration integration tests
+        ports: ["27017:27017"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Typecheck, test (uses .env.test.example), build
+        run: npm run ci
+      - name: Dependency audit (runtime dependencies)
+        run: npm audit --omit=dev --audit-level=critical
+
+  sdk:
+    # The SDK's end-to-end tests start the real API (from api/) on their own database.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          TZ: Africa/Tunis
+          PGTZ: Africa/Tunis
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            api/package-lock.json
+            sdk/package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Typecheck (incl. compile-time contract checks) and end-to-end tests
+        working-directory: sdk
+        run: npm ci && npm run ci
+
+  web:
+    # Browser tests start the API (from api/) and a production build of the web app.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          TZ: Africa/Tunis
+          PGTZ: Africa/Tunis
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            api/package-lock.json
+            web/package-lock.json
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Install web app and browser
+        working-directory: web
+        run: npm ci && npx playwright install --with-deps chromium
+      - name: Typecheck (incl. translations)
+        working-directory: web
+        run: npm run typecheck
+      - name: Browser tests (desktop and phone)
+        working-directory: web
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web/playwright-report
+
+  seller:
+    # The staff phone app: typecheck, unit tests, Expo's checks, and the real Android/iOS bundles.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: seller
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: seller/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx expo-doctor
+      - name: Bundle for Android and iOS
+        run: npm run bundle
+        env:
+          EXPO_PUBLIC_API_URL: https://api.example.com
+
+  image:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the production image
+        run: docker build -t commerce-api:ci .
+      - name: Build the web image
+        working-directory: .
+        run: docker build -f web/Dockerfile -t commerce-web:ci .
+      - name: Image starts and refuses an invalid configuration
+        run: |
+          docker run --rm commerce-api:ci node -e "require('fs').accessSync('dist/server.js'); console.log('dist present')"
+          ! docker run --rm -e NODE_ENV=production commerce-api:ci node dist/server.js

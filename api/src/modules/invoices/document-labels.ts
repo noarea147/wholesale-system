@@ -1,0 +1,56 @@
+import type { DocumentLocale } from "../../lib/locale.js";
+
+/** Words printed on invoices and credit notes, per language. French is typed against English. */
+const en = {
+  invoice: "INVOICE",
+  creditNote: "CREDIT NOTE",
+  number: (n: string) => `No. ${n}`,
+  date: (d: string) => `Date: ${d}`,
+  order: (n: number) => `Order #${n}`,
+  forInvoice: (n: string) => `For invoice ${n}`,
+  billTo: "Bill to",
+  taxId: "Tax ID",
+  description: "Description",
+  quantity: "Qty",
+  unitInclVat: "Unit (incl. VAT)",
+  discount: "Discount",
+  vat: "VAT",
+  totalInclVat: "Total (incl. VAT)",
+  base: (rate: string) => `Base ${rate}`,
+  vatAt: (rate: string) => `VAT ${rate}`,
+  totalExclVatSummary: "Total excl. VAT",
+  totalVatSummary: "Total VAT",
+  totalInclVatSummary: "Total incl. VAT",
+  refunded: "Refunded to the customer",
+  delivery: "Delivery",
+  payment: { CASH_ON_DELIVERY: "Paid in cash on delivery", PAY_AT_PICKUP: "Paid at pickup" } as Record<string, string>,
+  paid: "Paid",
+};
+
+const fr: typeof en = {
+  invoice: "FACTURE",
+  creditNote: "AVOIR",
+  number: (n) => `N° ${n}`,
+  date: (d) => `Date : ${d}`,
+  order: (n) => `Commande n° ${n}`,
+  forInvoice: (n) => `Sur la facture ${n}`,
+  billTo: "Facturé à",
+  taxId: "Matricule fiscal",
+  description: "Désignation",
+  quantity: "Qté",
+  unitInclVat: "P.U. TTC",
+  discount: "Remise",
+  vat: "TVA",
+  totalInclVat: "Total TTC",
+  base: (rate) => `Base ${rate}`,
+  vatAt: (rate) => `TVA ${rate}`,
+  totalExclVatSummary: "Total HT",
+  totalVatSummary: "Total TVA",
+  totalInclVatSummary: "Total TTC",
+  refunded: "Remboursé au client",
+  delivery: "Livraison",
+  payment: { CASH_ON_DELIVERY: "Payée en espèces à la livraison", PAY_AT_PICKUP: "Payée au retrait" },
+  paid: "Payée",
+};
+
+export const DOCUMENT_LABELS: Record<DocumentLocale, typeof en> = { en, fr };

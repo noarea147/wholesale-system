@@ -1,0 +1,72 @@
+# Production-like stack: PostgreSQL → migrations (once) → API + worker (same image) → web app.
+#   POSTGRES_PASSWORD=… docker compose up -d --build
+# API settings: api/.env.production (template api/.env.production.example).
+# Web settings: web/.env.production (template web/.env.production.example).
+name: commerce
+
+x-app: &app
+  image: commerce-api:latest
+  env_file: api/.env.production
+  environment:
+    DATABASE_URL: postgresql://commerce:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/commerce
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: commerce
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: commerce
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U commerce -d commerce"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    build: ./api
+    command: ["npx", "prisma", "migrate", "deploy"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports:
+      - "${API_PORT:-4000}:4000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["node", "dist/worker.js"]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    image: commerce-web:latest
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    env_file: web/.env.production
+    environment:
+      API_URL: http://api:4000 # server-side calls stay on the internal network
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

@@ -1,0 +1,1143 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Identity ─────────────────────────────
+
+enum PlatformRole {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED // anonymised; kept only so historical references stay valid
+}
+
+model User {
+  id              String       @id @default(uuid()) @db.Uuid
+  email           String       @unique // always stored lower-cased
+  passwordHash    String       @map("password_hash")
+  /// Language of emails and notifications: "fr" | "en" (CHECK in SQL).
+  locale          String       @default("fr")
+  fullName        String       @map("full_name")
+  phone           String?
+  platformRole    PlatformRole @default(USER) @map("platform_role")
+  status          UserStatus   @default(ACTIVE)
+  emailVerifiedAt DateTime?    @map("email_verified_at")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  sessions          Session[]
+  tokens            OneTimeToken[]
+  memberships       Membership[]
+  customerAccounts  BusinessCustomer[]
+  orders            Order[]
+  notifications     Notification[]
+  pushDevices       PushDevice[]
+  invitationsSent   Invitation[]
+  tradeApplications TradeApplication[]
+  referralCodes     ReferralCode[]
+  stockMovements    StockMovement[]
+  transfersCreated  StockTransfer[]    @relation("TransferCreatedBy")
+  transfersClosed   StockTransfer[]    @relation("TransferClosedBy")
+  addresses         CustomerAddress[]
+
+  @@map("users")
+}
+
+/// A refresh-token session. Each refresh rotates the token; all rotations of
+/// one login share a familyId so a reused (stolen) token revokes the family.
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  familyId  String    @map("family_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  /// Set when the token was exchanged for a new one (refresh), not when revoked for security.
+  /// A just-exchanged token may be retried briefly: see AuthService.refresh.
+  rotatedAt DateTime? @map("rotated_at")
+  userAgent String?   @map("user_agent")
+  ip        String?
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("sessions")
+}
+
+enum TokenPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+  EMAIL_CHANGE
+}
+
+/// Single-use secrets sent by email. Only the SHA-256 hash is stored.
+model OneTimeToken {
+  id        String       @id @default(uuid()) @db.Uuid
+  userId    String       @map("user_id") @db.Uuid
+  purpose   TokenPurpose
+  tokenHash String       @unique @map("token_hash")
+  expiresAt DateTime     @map("expires_at")
+  usedAt    DateTime?    @map("used_at")
+  /// Extra data for the purpose, e.g. {"newEmail": "..."} for EMAIL_CHANGE.
+  payload   Json?
+  createdAt DateTime     @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("one_time_tokens")
+}
+
+// ───────────────────────────── Tenancy ─────────────────────────────
+
+enum BusinessStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum MemberRole {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+model Business {
+  id       String         @id @default(uuid()) @db.Uuid
+  name     String
+  slug     String         @unique
+  currency String         @db.Char(3) // ISO 4217, e.g. TND, EUR
+  /// Language of the business's documents (invoices, credit notes): "fr" | "en".
+  locale   String         @default("fr")
+  status   BusinessStatus @default(ACTIVE)
+
+  // Checkout settings
+  deliveryEnabled       Boolean @default(true) @map("delivery_enabled")
+  pickupEnabled         Boolean @default(true) @map("pickup_enabled")
+  /// Flat delivery fee in minor units.
+  deliveryFee           Int     @default(0) @map("delivery_fee")
+  /// Subtotal (minor units) from which delivery is free; null = never free.
+  freeDeliveryThreshold Int?    @map("free_delivery_threshold")
+
+  // Dispatch settings
+  /// IANA time zone used for opening hours, e.g. "Africa/Tunis".
+  timezone                 String @default("UTC")
+  /// Opening-hours minutes a location has to confirm a new order before it is re-routed.
+  orderConfirmationMinutes Int    @default(5) @map("order_confirmation_minutes")
+
+  // Invoicing
+  /// Registered company name printed on invoices (defaults to the business name).
+  legalName    String?  @map("legal_name")
+  /// Tax registration number (matricule fiscal).
+  taxId        String?  @map("tax_id")
+  legalAddress String?  @map("legal_address")
+  /// Default VAT rate in basis points (1900 = 19%). Prices are tax-inclusive.
+  vatRateBps   Int      @default(1900) @map("vat_rate_bps")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  memberships       Membership[]
+  categories        Category[]
+  products          Product[]
+  priceLists        PriceList[]
+  customers         BusinessCustomer[]
+  locations         Location[]
+  counters          BusinessCounter[]
+  orders            Order[]
+  notifications     Notification[]
+  invitations       Invitation[]
+  tradeApplications TradeApplication[]
+  referralCodes     ReferralCode[]
+  promotions        Promotion[]
+  invoices          Invoice[]
+  uploads           Upload[]
+  creditNotes       CreditNote[]
+  fitments          Fitment[]
+
+  @@map("businesses")
+}
+
+model Membership {
+  id         String     @id @default(uuid()) @db.Uuid
+  businessId String     @map("business_id") @db.Uuid
+  userId     String     @map("user_id") @db.Uuid
+  role       MemberRole
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  locations LocationMember[]
+
+  @@unique([businessId, userId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+// ───────────────────────────── Catalog ─────────────────────────────
+// Every tenant-owned table carries business_id, and relations between tenant
+// tables use composite foreign keys (business_id, id). The database itself
+// therefore refuses to link a product to another business's category, etc.
+
+model Category {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  parentId   String?  @map("parent_id") @db.Uuid
+  name       String
+  slug       String
+  position   Int      @default(0)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  business Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  parent   Category?  @relation("CategoryTree", fields: [businessId, parentId], references: [businessId, id], onDelete: Restrict)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, slug])
+  @@map("categories")
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+model Product {
+  id          String        @id @default(uuid()) @db.Uuid
+  businessId  String        @map("business_id") @db.Uuid
+  categoryId  String?       @map("category_id") @db.Uuid
+  name        String
+  slug        String
+  description String        @default("")
+  status      ProductStatus @default(DRAFT)
+  /// VAT override in basis points (e.g. 700 = 7%); null = business default.
+  vatRateBps  Int?          @map("vat_rate_bps")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  business Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  category Category?      @relation(fields: [businessId, categoryId], references: [businessId, id], onDelete: Restrict)
+  variants Variant[]
+  images   ProductImage[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, slug])
+  @@index([businessId, status, createdAt])
+  @@map("products")
+}
+
+enum VariantStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+/// The sellable unit. Variants are archived, never deleted, because orders will reference them.
+model Variant {
+  id               String        @id @default(uuid()) @db.Uuid
+  businessId       String        @map("business_id") @db.Uuid
+  productId        String        @map("product_id") @db.Uuid
+  sku              String
+  name             String // e.g. "5 L" or "Red / XL"
+  options          Json          @default("{}") // e.g. {"volume":"5 L"}
+  /// Retail price in the business currency's minor units (millimes for TND).
+  price            Int
+  compareAtPrice   Int?          @map("compare_at_price")
+  /// Smallest quantity anyone may order.
+  minOrderQuantity Int           @default(1) @map("min_order_quantity")
+  /// Alert when a location's available stock falls to this level (null: no alert).
+  reorderLevel     Int?          @map("reorder_level")
+  status           VariantStatus @default(ACTIVE)
+  position         Int           @default(0)
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  product        Product             @relation(fields: [businessId, productId], references: [businessId, id], onDelete: Cascade)
+  priceEntries   PriceListEntry[]
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+  transferLines  StockTransferLine[]
+  orderLines     OrderLine[]
+  fitments       Fitment[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, sku])
+  @@index([productId])
+  @@map("variants")
+}
+
+model ProductImage {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  uploadId   String   @map("upload_id") @db.Uuid
+  alt        String   @default("")
+  position   Int      @default(0)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  product Product @relation(fields: [businessId, productId], references: [businessId, id], onDelete: Cascade)
+  upload  Upload  @relation(fields: [businessId, uploadId], references: [businessId, id], onDelete: Restrict)
+
+  @@index([productId])
+  @@index([uploadId])
+  @@map("product_images")
+}
+
+// ───────────────────────────── Wholesale pricing ─────────────────────────────
+
+enum PriceListStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+/// A named set of negotiated prices, e.g. "Garages" or "Distributors".
+model PriceList {
+  id             String          @id @default(uuid()) @db.Uuid
+  businessId     String          @map("business_id") @db.Uuid
+  name           String
+  status         PriceListStatus @default(ACTIVE)
+  /// Minimum goods value (after discount) for orders priced with this list; null = none.
+  minOrderAmount Int?            @map("min_order_amount")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  business  Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  entries   PriceListEntry[]
+  customers BusinessCustomer[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, name])
+  @@map("price_lists")
+}
+
+/// One quantity tier: from `minQuantity` units upward the unit price is `unitPrice`.
+model PriceListEntry {
+  id          String   @id @default(uuid()) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  priceListId String   @map("price_list_id") @db.Uuid
+  variantId   String   @map("variant_id") @db.Uuid
+  minQuantity Int      @map("min_quantity")
+  unitPrice   Int      @map("unit_price")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  priceList PriceList @relation(fields: [businessId, priceListId], references: [businessId, id], onDelete: Cascade)
+  variant   Variant   @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade)
+
+  @@unique([priceListId, variantId, minQuantity])
+  @@index([variantId])
+  @@map("price_list_entries")
+}
+
+enum CustomerStatus {
+  ACTIVE
+  BLOCKED
+}
+
+/// A user's relationship with one business. A price list makes them a wholesale customer.
+model BusinessCustomer {
+  id          String         @id @default(uuid()) @db.Uuid
+  businessId  String         @map("business_id") @db.Uuid
+  userId      String         @map("user_id") @db.Uuid
+  priceListId String?        @map("price_list_id") @db.Uuid
+  status      CustomerStatus @default(ACTIVE)
+  /// Company details from an approved trade application, printed on invoices.
+  companyName String?        @map("company_name")
+  taxId       String?        @map("tax_id")
+  createdAt   DateTime       @default(now()) @map("created_at")
+  updatedAt   DateTime       @updatedAt @map("updated_at")
+
+  business  Business   @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  priceList PriceList? @relation(fields: [businessId, priceListId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([businessId, userId])
+  @@index([userId])
+  @@map("business_customers")
+}
+
+// ───────────────────────────── Locations ─────────────────────────────
+
+enum LocationType {
+  WAREHOUSE
+  POINT_OF_SALE
+}
+
+enum LocationStatus {
+  ACTIVE
+  INACTIVE
+}
+
+/// A place that holds stock: the central warehouse or a point of sale.
+model Location {
+  id               String         @id @default(uuid()) @db.Uuid
+  businessId       String         @map("business_id") @db.Uuid
+  type             LocationType
+  name             String
+  code             String // short unique code per business, e.g. "WH-TUNIS", "POS-SOUSSE"
+  phone            String?
+  addressLine      String         @map("address_line")
+  city             String
+  country          String         @db.Char(2) // ISO 3166-1 alpha-2
+  latitude         Float?
+  longitude        Float?
+  /// Whether this location's stock counts for online orders.
+  sellsOnline      Boolean        @default(true) @map("sells_online")
+  /// Max delivery distance from this location; null = no limit.
+  deliveryRadiusKm Float?         @map("delivery_radius_km")
+  /// Weekly schedule {"mon":[["08:00","18:00"]], …} in the business time zone; null = always open.
+  openingHours     Json?          @map("opening_hours")
+  status           LocationStatus @default(ACTIVE)
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  business          Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  members           LocationMember[]
+  stockLevels       StockLevel[]
+  movements         StockMovement[]
+  transfersOut      StockTransfer[]  @relation("TransferFrom")
+  transfersIn       StockTransfer[]  @relation("TransferTo")
+  orders            Order[]
+  creditNoteReturns CreditNote[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, code])
+  @@map("locations")
+}
+
+/// Restricts a STAFF member to specific locations. Owners and managers see all locations.
+model LocationMember {
+  businessId String   @map("business_id") @db.Uuid
+  locationId String   @map("location_id") @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  location   Location   @relation(fields: [businessId, locationId], references: [businessId, id], onDelete: Cascade)
+  membership Membership @relation(fields: [businessId, userId], references: [businessId, userId], onDelete: Cascade)
+
+  @@id([locationId, userId])
+  @@index([businessId, userId])
+  @@map("location_members")
+}
+
+// ───────────────────────────── Inventory ─────────────────────────────
+
+/// Current stock of one variant at one location. available = onHand - reserved.
+model StockLevel {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  locationId String   @map("location_id") @db.Uuid
+  variantId  String   @map("variant_id") @db.Uuid
+  onHand     Int      @default(0) @map("on_hand")
+  reserved   Int      @default(0)
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  location Location @relation(fields: [businessId, locationId], references: [businessId, id], onDelete: Restrict)
+  variant  Variant  @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([locationId, variantId])
+  @@index([businessId, variantId])
+  @@map("stock_levels")
+}
+
+enum StockMovementType {
+  RECEIPT
+  ADJUSTMENT
+  TRANSFER_OUT
+  TRANSFER_IN
+  TRANSFER_RETURN
+  RESERVATION
+  RELEASE
+  SALE
+  CUSTOMER_RETURN // goods brought back after a completed order (credit note)
+}
+
+/// Append-only ledger. Every change to a StockLevel writes exactly one row here, in the same transaction.
+model StockMovement {
+  id            String            @id @default(uuid()) @db.Uuid
+  businessId    String            @map("business_id") @db.Uuid
+  locationId    String            @map("location_id") @db.Uuid
+  variantId     String            @map("variant_id") @db.Uuid
+  type          StockMovementType
+  onHandDelta   Int               @map("on_hand_delta")
+  reservedDelta Int               @map("reserved_delta")
+  onHandAfter   Int               @map("on_hand_after")
+  reservedAfter Int               @map("reserved_after")
+  reason        String?
+  referenceType String?           @map("reference_type") // "TRANSFER", "ORDER", supplier invoice…
+  referenceId   String?           @map("reference_id")
+  actorUserId   String?           @map("actor_user_id") @db.Uuid
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  location Location @relation(fields: [businessId, locationId], references: [businessId, id], onDelete: Restrict)
+  variant  Variant  @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict)
+  actor    User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([locationId, variantId, createdAt])
+  @@index([businessId, createdAt])
+  @@map("stock_movements")
+}
+
+enum TransferStatus {
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+/// Moves stock between two locations. Stock leaves the source on creation and arrives on receipt.
+model StockTransfer {
+  id             String         @id @default(uuid()) @db.Uuid
+  businessId     String         @map("business_id") @db.Uuid
+  fromLocationId String         @map("from_location_id") @db.Uuid
+  toLocationId   String         @map("to_location_id") @db.Uuid
+  status         TransferStatus @default(IN_TRANSIT)
+  note           String         @default("")
+  createdById    String?        @map("created_by_id") @db.Uuid
+  closedById     String?        @map("closed_by_id") @db.Uuid
+  createdAt      DateTime       @default(now()) @map("created_at")
+  closedAt       DateTime?      @map("closed_at")
+
+  fromLocation Location            @relation("TransferFrom", fields: [businessId, fromLocationId], references: [businessId, id], onDelete: Restrict)
+  toLocation   Location            @relation("TransferTo", fields: [businessId, toLocationId], references: [businessId, id], onDelete: Restrict)
+  createdBy    User?               @relation("TransferCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  closedBy     User?               @relation("TransferClosedBy", fields: [closedById], references: [id], onDelete: SetNull)
+  lines        StockTransferLine[]
+
+  @@unique([businessId, id])
+  @@index([businessId, status, createdAt])
+  @@map("stock_transfers")
+}
+
+model StockTransferLine {
+  id         String @id @default(uuid()) @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  transferId String @map("transfer_id") @db.Uuid
+  variantId  String @map("variant_id") @db.Uuid
+  quantity   Int
+
+  transfer StockTransfer @relation(fields: [businessId, transferId], references: [businessId, id], onDelete: Cascade)
+  variant  Variant       @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict)
+
+  @@unique([transferId, variantId])
+  @@map("stock_transfer_lines")
+}
+
+// ───────────────────────────── Orders ─────────────────────────────
+
+/// Per-business counters (order numbers). Incremented inside the transaction that uses the value,
+/// so numbers are sequential and a rolled-back checkout does not burn one.
+model BusinessCounter {
+  businessId String @map("business_id") @db.Uuid
+  name       String
+  value      Int    @default(0)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@id([businessId, name])
+  @@map("business_counters")
+}
+
+enum OrderStatus {
+  PENDING // placed, stock reserved, waiting for the location to confirm
+  CONFIRMED
+  READY_FOR_PICKUP
+  OUT_FOR_DELIVERY
+  COMPLETED // handed over and paid
+  CANCELLED
+}
+
+enum FulfilmentType {
+  DELIVERY
+  PICKUP
+}
+
+enum PaymentMethod {
+  CASH_ON_DELIVERY
+  PAY_AT_PICKUP
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+}
+
+enum PricingMode {
+  RETAIL
+  WHOLESALE
+}
+
+model Order {
+  id             String         @id @default(uuid()) @db.Uuid
+  businessId     String         @map("business_id") @db.Uuid
+  number         Int
+  status         OrderStatus    @default(PENDING)
+  fulfilmentType FulfilmentType @map("fulfilment_type")
+  locationId     String         @map("location_id") @db.Uuid
+  paymentMethod  PaymentMethod  @map("payment_method")
+  paymentStatus  PaymentStatus  @default(UNPAID) @map("payment_status")
+  pricingMode    PricingMode    @map("pricing_mode")
+  priceListId    String?        @map("price_list_id") @db.Uuid
+
+  /// Signed-in customer; null for guest orders.
+  customerUserId    String? @map("customer_user_id") @db.Uuid
+  contactName       String  @map("contact_name")
+  contactPhone      String  @map("contact_phone")
+  /// Language the order was placed in: the customer's emails and notifications about it use it.
+  locale            String  @default("fr")
+  contactEmail      String? @map("contact_email")
+  deliveryAddress   String? @map("delivery_address")
+  deliveryCity      String? @map("delivery_city")
+  deliveryLatitude  Float?  @map("delivery_latitude")
+  deliveryLongitude Float?  @map("delivery_longitude")
+  customerNote      String  @default("") @map("customer_note")
+
+  currency           String  @db.Char(3)
+  subtotal           Int
+  deliveryFee        Int     @map("delivery_fee")
+  total              Int
+  /// Promo discount on goods (minor units), included in total = subtotal - discount + deliveryFee.
+  discount           Int     @default(0)
+  promotionId        String? @map("promotion_id") @db.Uuid
+  referralCodeId     String? @map("referral_code_id") @db.Uuid
+  /// Commission rate frozen at checkout (basis points).
+  commissionBps      Int?    @map("commission_bps")
+  /// VAT rate of the delivery fee, frozen at checkout.
+  deliveryVatRateBps Int     @default(1900) @map("delivery_vat_rate_bps")
+
+  /// Lets a guest view/cancel their order. Only the SHA-256 hash is stored.
+  accessTokenHash String  @unique @map("access_token_hash")
+  idempotencyKey  String  @map("idempotency_key")
+  /// Hash of the checkout request, to detect a reused Idempotency-Key with a different body.
+  requestHash     String  @map("request_hash")
+  cancelReason    String? @map("cancel_reason")
+
+  // Dispatch
+  /// When the current location must have confirmed by; null once confirmed, closed or escalated.
+  confirmDeadline  DateTime? @map("confirm_deadline")
+  /// Locations this order has been offered to, in order. Each is tried at most once.
+  triedLocationIds String[]  @default([]) @map("tried_location_ids") @db.Uuid
+  rerouteCount     Int       @default(0) @map("reroute_count")
+  /// Set when no location could take the order: managers must act.
+  escalatedAt      DateTime? @map("escalated_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  business    Business         @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  location    Location         @relation(fields: [businessId, locationId], references: [businessId, id], onDelete: Restrict)
+  customer    User?            @relation(fields: [customerUserId], references: [id], onDelete: SetNull)
+  lines       OrderLine[]
+  events      OrderEvent[]
+  amendments  OrderAmendment[]
+  creditNotes CreditNote[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, number])
+  @@unique([businessId, idempotencyKey])
+  @@index([businessId, status, createdAt])
+  @@index([businessId, locationId, createdAt])
+  @@index([customerUserId, createdAt])
+  @@index([status, confirmDeadline])
+  @@map("orders")
+}
+
+/// A snapshot of what was bought, at the price charged. Never changes after checkout.
+model OrderLine {
+  id              String @id @default(uuid()) @db.Uuid
+  businessId      String @map("business_id") @db.Uuid
+  orderId         String @map("order_id") @db.Uuid
+  variantId       String @map("variant_id") @db.Uuid
+  productName     String @map("product_name")
+  variantName     String @map("variant_name")
+  sku             String
+  quantity        Int
+  unitPrice       Int    @map("unit_price")
+  /// Retail price at checkout, kept to show the wholesale saving.
+  retailUnitPrice Int    @map("retail_unit_price")
+  lineTotal       Int    @map("line_total")
+  /// VAT rate frozen at checkout (basis points).
+  vatRateBps      Int    @default(1900) @map("vat_rate_bps")
+
+  order   Order   @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
+  variant Variant @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("order_lines")
+}
+
+enum OrderActor {
+  CUSTOMER
+  STAFF
+  SYSTEM
+}
+
+/// Append-only history of an order: every status change, who made it and why.
+model OrderEvent {
+  id          String       @id @default(uuid()) @db.Uuid
+  businessId  String       @map("business_id") @db.Uuid
+  orderId     String       @map("order_id") @db.Uuid
+  fromStatus  OrderStatus? @map("from_status")
+  toStatus    OrderStatus  @map("to_status")
+  actor       OrderActor
+  /// Kept as a plain ID (no foreign key) so history survives account deletion.
+  actorUserId String?      @map("actor_user_id") @db.Uuid
+  note        String?
+  createdAt   DateTime     @default(now()) @map("created_at")
+
+  order Order @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@map("order_events")
+}
+
+// ───────────────────────────── Notifications ─────────────────────────────
+
+enum NotificationType {
+  ORDER_ASSIGNED // a location received a new order (checkout or re-route)
+  ORDER_REROUTED // managers: an order moved to another location
+  ORDER_ESCALATED // managers: no location could take an order
+  ORDER_STATUS_CHANGED // customer: their order moved forward
+  ORDER_AMENDED // customer: the shop changed quantities (and the total)
+  LOW_STOCK // staff: an item reached its reorder level at a location
+  TRADE_APPLICATION_RECEIVED // managers: someone applied for a trade account
+  TRADE_APPLICATION_DECIDED // applicant: approved or rejected
+}
+
+enum PushStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED // recipient has no registered device
+}
+
+/// In-app inbox + outbox. Written in the same transaction as the change it reports;
+/// an insert trigger pg_notify()s the API process, which pushes it over Socket.io.
+model Notification {
+  id           String           @id @default(uuid()) @db.Uuid
+  userId       String           @map("user_id") @db.Uuid
+  businessId   String?          @map("business_id") @db.Uuid
+  type         NotificationType
+  title        String
+  body         String
+  data         Json             @default("{}")
+  readAt       DateTime?        @map("read_at")
+  pushStatus   PushStatus       @default(PENDING) @map("push_status")
+  pushAttempts Int              @default(0) @map("push_attempts")
+  nextPushAt   DateTime         @default(now()) @map("next_push_at")
+  createdAt    DateTime         @default(now()) @map("created_at")
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business Business? @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([pushStatus, nextPushAt])
+  @@map("notifications")
+}
+
+/// An Expo push token of a signed-in device (seller app).
+model PushDevice {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  token      String   @unique
+  platform   String // "ios" | "android"
+  createdAt  DateTime @default(now()) @map("created_at")
+  lastSeenAt DateTime @default(now()) @map("last_seen_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_devices")
+}
+
+// ───────────────────────────── Team invitations ─────────────────────────────
+
+/// Joining a business requires accepting an invitation sent to that email address.
+/// At most one open invitation per (business, email) — enforced by a partial unique index.
+model Invitation {
+  id          String     @id @default(uuid()) @db.Uuid
+  businessId  String     @map("business_id") @db.Uuid
+  email       String // lower-cased
+  role        MemberRole
+  tokenHash   String     @unique @map("token_hash")
+  invitedById String?    @map("invited_by_id") @db.Uuid
+  expiresAt   DateTime   @map("expires_at")
+  acceptedAt  DateTime?  @map("accepted_at")
+  revokedAt   DateTime?  @map("revoked_at")
+  createdAt   DateTime   @default(now()) @map("created_at")
+
+  business  Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invitedBy User?    @relation(fields: [invitedById], references: [id], onDelete: SetNull)
+
+  @@index([businessId, createdAt])
+  @@map("invitations")
+}
+
+// ───────────────────────────── Email outbox ─────────────────────────────
+
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+/// Every email goes through here: written in the transaction that causes it, sent right after
+/// commit, retried by the worker. Content is erased once the email is final (it may contain links).
+model OutboxEmail {
+  id            String      @id @default(uuid()) @db.Uuid
+  to            String
+  subject       String
+  html          String
+  text          String
+  /// Personal data: erased with the content once the email is final.
+  replyTo       String?     @map("reply_to")
+  status        EmailStatus @default(PENDING)
+  attempts      Int         @default(0)
+  nextAttemptAt DateTime    @default(now()) @map("next_attempt_at")
+  lastError     String?     @map("last_error")
+  sentAt        DateTime?   @map("sent_at")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  @@index([status, nextAttemptAt])
+  @@map("outbox_emails")
+}
+
+// ───────────────────────────── Audit log ─────────────────────────────
+
+/// Who did what, for actions that change access, money or settings. Append-only.
+model AuditEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  businessId  String?  @map("business_id") @db.Uuid
+  /// Plain IDs (no foreign keys): the log must outlive the things it describes.
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String // e.g. "member.role_changed", "admin.business_suspended"
+  targetType  String   @map("target_type")
+  targetId    String?  @map("target_id")
+  data        Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([businessId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@map("audit_events")
+}
+
+// ───────────────────────────── Trade accounts ─────────────────────────────
+
+enum TradeApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+/// A customer asks a business for wholesale terms. One pending application per (business, user).
+model TradeApplication {
+  id           String                 @id @default(uuid()) @db.Uuid
+  businessId   String                 @map("business_id") @db.Uuid
+  userId       String                 @map("user_id") @db.Uuid
+  companyName  String                 @map("company_name")
+  taxId        String?                @map("tax_id")
+  phone        String
+  message      String                 @default("")
+  status       TradeApplicationStatus @default(PENDING)
+  priceListId  String?                @map("price_list_id") @db.Uuid
+  decidedById  String?                @map("decided_by_id") @db.Uuid
+  decisionNote String?                @map("decision_note")
+  decidedAt    DateTime?              @map("decided_at")
+  createdAt    DateTime               @default(now()) @map("created_at")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, status, createdAt])
+  @@index([userId, createdAt])
+  @@map("trade_applications")
+}
+
+// ───────────────────────────── Referrals & commissions ─────────────────────────────
+
+enum ReferralCodeStatus {
+  ACTIVE
+  DISABLED
+}
+
+/// A partner's code (shared as a link / QR). Orders placed with it earn the partner a commission.
+model ReferralCode {
+  id            String             @id @default(uuid()) @db.Uuid
+  businessId    String             @map("business_id") @db.Uuid
+  code          String // upper-case, unique per business
+  partnerUserId String             @map("partner_user_id") @db.Uuid
+  /// Commission in basis points of goods value after discount (500 = 5%).
+  commissionBps Int                @map("commission_bps")
+  /// Optional point of sale that should fulfil orders placed with this code (old "checkout points").
+  locationId    String?            @map("location_id") @db.Uuid
+  status        ReferralCodeStatus @default(ACTIVE)
+  createdAt     DateTime           @default(now()) @map("created_at")
+
+  business Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  partner  User              @relation(fields: [partnerUserId], references: [id], onDelete: Restrict)
+  entries  CommissionEntry[]
+
+  @@unique([businessId, id])
+  @@unique([businessId, code])
+  @@index([partnerUserId])
+  @@map("referral_codes")
+}
+
+enum CommissionEntryType {
+  EARNED // order completed
+  PAYOUT // business paid the partner (negative amount)
+  REVERSAL // goods of a commissioned order were returned (negative amount)
+}
+
+/// Append-only money ledger per partner: balance = sum(amount).
+model CommissionEntry {
+  id             String              @id @default(uuid()) @db.Uuid
+  businessId     String              @map("business_id") @db.Uuid
+  referralCodeId String              @map("referral_code_id") @db.Uuid
+  partnerUserId  String              @map("partner_user_id") @db.Uuid
+  type           CommissionEntryType
+  amount         Int
+  orderId        String?             @map("order_id") @db.Uuid
+  note           String?
+  createdById    String?             @map("created_by_id") @db.Uuid
+  createdAt      DateTime            @default(now()) @map("created_at")
+
+  referralCode ReferralCode @relation(fields: [businessId, referralCodeId], references: [businessId, id], onDelete: Restrict)
+
+  @@index([partnerUserId, createdAt])
+  @@index([businessId, referralCodeId, createdAt])
+  @@map("commission_entries")
+}
+
+// ───────────────────────────── Promotions ─────────────────────────────
+
+enum PromotionKind {
+  PERCENT // value in basis points (1000 = 10%)
+  FIXED_AMOUNT // value in minor units
+}
+
+enum PromotionStatus {
+  ACTIVE
+  DISABLED
+}
+
+model Promotion {
+  id              String          @id @default(uuid()) @db.Uuid
+  businessId      String          @map("business_id") @db.Uuid
+  code            String // upper-case, unique per business
+  kind            PromotionKind
+  value           Int
+  minSubtotal     Int?            @map("min_subtotal")
+  startsAt        DateTime?       @map("starts_at")
+  endsAt          DateTime?       @map("ends_at")
+  maxRedemptions  Int?            @map("max_redemptions")
+  redemptions     Int             @default(0)
+  /// Requires a signed-in buyer and allows one (non-cancelled) order each.
+  oncePerCustomer Boolean         @default(false) @map("once_per_customer")
+  status          PromotionStatus @default(ACTIVE)
+  createdAt       DateTime        @default(now()) @map("created_at")
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, code])
+  @@map("promotions")
+}
+
+// ───────────────────────────── Invoices ─────────────────────────────
+
+/// Issued when an order completes. A frozen snapshot (seller, buyer, lines, VAT) — never edited.
+model Invoice {
+  id         String   @id @default(uuid()) @db.Uuid
+  businessId String   @map("business_id") @db.Uuid
+  orderId    String   @unique @map("order_id") @db.Uuid
+  number     String // e.g. "2026-000123", sequential per business and year
+  issuedAt   DateTime @map("issued_at")
+  currency   String   @db.Char(3)
+  seller     Json
+  buyer      Json
+  lines      Json
+  totals     Json
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  business    Business     @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  creditNotes CreditNote[]
+
+  @@unique([businessId, number])
+  @@index([businessId, issuedAt])
+  @@map("invoices")
+}
+
+// ───────────────────────────── Media ─────────────────────────────
+
+enum MediaProvider {
+  CLOUDINARY
+  S3 // any S3-compatible store: AWS S3, Cloudflare R2, MinIO, Backblaze…
+}
+
+enum UploadStatus {
+  PENDING // permission issued, file not verified yet
+  READY // verified at the provider; may be attached
+  REJECTED // arrived but failed verification (deleted at the provider)
+  EXPIRED // never completed in time
+  DELETED // removed from the provider (unused)
+}
+
+enum UploadPurpose {
+  PRODUCT_IMAGE
+}
+
+/// A file stored at a media provider. Each upload remembers its provider, so switching
+/// providers later never breaks existing images.
+model Upload {
+  id          String        @id @default(uuid()) @db.Uuid
+  businessId  String        @map("business_id") @db.Uuid
+  provider    MediaProvider
+  /// Path at the provider (Cloudinary public_id / S3 object key).
+  key         String
+  purpose     UploadPurpose
+  contentType String        @map("content_type")
+  maxBytes    Int           @map("max_bytes")
+  status      UploadStatus  @default(PENDING)
+  bytes       Int?
+  width       Int?
+  height      Int?
+  /// Public URL, fixed once READY.
+  url         String?
+  createdById String?       @map("created_by_id") @db.Uuid
+  expiresAt   DateTime      @map("expires_at")
+  readyAt     DateTime?     @map("ready_at")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  business Business       @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  images   ProductImage[]
+
+  @@unique([businessId, id])
+  @@unique([provider, key])
+  @@index([status, expiresAt])
+  @@map("uploads")
+}
+
+/// A change to an open order's quantities (and so its amounts), by the business. Append-only: the
+/// order's amounts can only move through this record (enforced by database triggers).
+model OrderAmendment {
+  id          String   @id @default(uuid()) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  orderId     String   @map("order_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  reason      String
+  /// { subtotal, discount, total, lines: [{ variantId, sku, productName, variantName, quantity }] }
+  before      Json
+  after       Json
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  order Order @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("order_amendments")
+}
+
+/// A credit note (avoir): the legal record of goods returned and money refunded after a completed
+/// order. Its invoice never changes; this document offsets part of it. Append-only, numbered per business and year.
+model CreditNote {
+  id                String   @id @default(uuid()) @db.Uuid
+  businessId        String   @map("business_id") @db.Uuid
+  invoiceId         String   @map("invoice_id") @db.Uuid
+  orderId           String   @map("order_id") @db.Uuid
+  number            String // e.g. "AV-2026-000001"
+  issuedAt          DateTime @map("issued_at")
+  currency          String   @db.Char(3)
+  reason            String
+  /// Location the returned goods went back to, or null when they were not restocked (damaged…).
+  restockLocationId String?  @map("restock_location_id") @db.Uuid
+  /// [{ sku, variantId, description, quantity, unitPriceInclVat, totalInclVat, vatRateBps, vat, totalExclVat }]
+  lines             Json
+  /// { totalExclVat, totalVat, totalInclVat, vatSummary }
+  totals            Json
+  createdById       String?  @map("created_by_id") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  business        Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  order           Order     @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict, map: "credit_notes_order_fkey")
+  invoice         Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Restrict, map: "credit_notes_invoice_fkey")
+  restockLocation Location? @relation(fields: [businessId, restockLocationId], references: [businessId, id], onDelete: Restrict, map: "credit_notes_location_fkey")
+
+  @@unique([businessId, number])
+  @@index([businessId, issuedAt])
+  @@index([orderId])
+  @@map("credit_notes")
+}
+
+/// One open alert per item and location while its available stock is at or below the reorder
+/// level; resolved once restocked, so people are told once, not on every check.
+model LowStockAlert {
+  id         String    @id @default(uuid()) @db.Uuid
+  businessId String    @map("business_id") @db.Uuid
+  locationId String    @map("location_id") @db.Uuid
+  variantId  String    @map("variant_id") @db.Uuid
+  openedAt   DateTime  @default(now()) @map("opened_at")
+  resolvedAt DateTime? @map("resolved_at")
+
+  @@index([businessId, resolvedAt])
+  @@map("low_stock_alerts")
+}
+
+/// A customer's saved delivery address (their own address book, private to them).
+model CustomerAddress {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  label     String // "Home", "Garage"
+  address   String
+  city      String
+  latitude  Float
+  longitude Float
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("customer_addresses")
+}
+
+/// Rate-limit counters shared by every API instance (sensitive endpoints only).
+model RateLimit {
+  key     String   @id
+  hits    Int
+  resetAt DateTime @map("reset_at")
+
+  @@index([resetAt])
+  @@map("rate_limits")
+}
+
+/// "This item fits that vehicle", from the business's fitment spreadsheet (the vehicle finder).
+/// The spreadsheet is the source of truth: an import replaces the whole list.
+model Fitment {
+  id         String @id @default(uuid()) @db.Uuid
+  businessId String @map("business_id") @db.Uuid
+  variantId  String @map("variant_id") @db.Uuid
+  make       String
+  model      String
+  engine     String @default("") // blank: every engine of the model
+  yearFrom   Int?   @map("year_from")
+  yearTo     Int?   @map("year_to")
+  note       String @default("") // "4.2 L, change every 10 000 km"
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  variant  Variant  @relation(fields: [businessId, variantId], references: [businessId, id], onDelete: Cascade)
+
+  @@index([businessId, make, model])
+  @@index([businessId, variantId])
+  @@map("fitments")
+}
